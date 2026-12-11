@@ -127,6 +127,34 @@ tiles each job should take minutes to about an hour.
 | `learning/<slide>.genes.tsv.gz`, `.info.json` | R² of the held-out slide from each single other slide and from both. |
 | `logs/` | One log per job. |
 
+## Step 2 of the experiment: more genes, noise-free sparsity, composition (`extended_all`)
+
+The first run showed that a gene's sparsity (tile participation) explains about half of the
+differences in visibility between genes, and that what is left, beyond sparsity, is immune
+signalling. `scripts/extended.py` checks this and asks why:
+
+* **More genes**: the 5,000 most variable genes per slide (`extended_n_hvg` in config.yaml),
+  so that genes that vary little on a slide, such as interferon-response genes on P1 and P5,
+  are measured too. The pipeline's 2,000 genes are among them, and the 50-component baseline
+  must reproduce the pipeline's R² on them (checked in `extended/<slide>.info.json`).
+* **Sparsity without counting noise**: participation recomputed from the split halves A and
+  B, whose product estimates the squared expression without the noise
+  (`tile_participation_signal`, `block_participation_signal`).
+* **Composition test**: each gene predicted from local cell composition alone (mean z-score of
+  canonical markers of ~15 cell types, `gene_sets/composition_markers.tsv`), with the same
+  spatial folds: `r2_comp_ridge`, `r2_comp_krr`. Marker genes are left out (NaN). If H&E
+  visibility follows what composition explains, H&E sees composition, and genes that vary
+  independently of composition (immune signalling states?) stay invisible.
+* **Raw score**: `pearson_full_krr`, the plain correlation of prediction and measurement that
+  other studies report, beside the noise-calibrated share.
+
+```bash
+snakemake extended_all --profile profiles/slurm --config results_dir=$TP/runs/four_samples/results_v074
+```
+
+4 jobs `extended` (4 CPUs, 24 GB, up to 3 h each). Output: `results/extended/<slide>.genes.tsv.gz`
+and `.info.json`. The pathway screen (Reactome) is run on these tables afterwards, off the server.
+
 ## Tests
 
 `tests/run_tests.sh` makes synthetic slides (tests/make_synthetic.py) whose truth is known —

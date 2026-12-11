@@ -112,6 +112,38 @@ rule learning_curve:
         "--threads {threads} > {log} 2>&1"
 
 
+rule extended:
+    # more genes, noise-free sparsity and the composition test (scripts/extended.py);
+    # run with the target extended_all:  snakemake extended_all --profile profiles/slurm --config results_dir=...
+    input:
+        h5ad=lambda w: h5ad(w.slide),
+        genes=lambda w: genes_table(w.slide),
+        markers="gene_sets/composition_markers.tsv",
+    output:
+        table=f"{OUT}/extended/{{slide}}.genes.tsv.gz",
+        info=f"{OUT}/extended/{{slide}}.info.json",
+    log:
+        f"{OUT}/logs/extended_{{slide}}.log",
+    threads: 4
+    resources:
+        cpus_per_task=4,
+        mem_mb=24000,
+        runtime=180,
+    conda:
+        "envs/visibility.yml"
+    params:
+        n_hvg=config.get("extended_n_hvg", 5000),
+    shell:
+        THREADS_ENV + " python scripts/extended.py --h5ad {input.h5ad} --pipeline-genes {input.genes} "
+        "--markers {input.markers} --n-hvg {params.n_hvg} --out {output.table} --info {output.info} "
+        "--threads {threads} > {log} 2>&1"
+
+
+rule extended_all:
+    input:
+        expand(f"{OUT}/extended/{{slide}}.genes.tsv.gz", slide=SLIDES),
+
+
 rule summarise:
     input:
         within=expand(f"{OUT}/within/{{slide}}.genes.tsv.gz", slide=SLIDES),
