@@ -1,0 +1,28 @@
+# Snakemake on SLURM, as in the group's "best practices" slides, with smaller numbers:
+# this experiment is light (8 jobs of a few minutes to two hours each).
+#
+#   snakemake --profile profiles/slurm --config results_dir=<results folder>
+#
+# Started on the login node (wimbledon) inside tmux: Snakemake itself only submits jobs
+# (sbatch) and waits; SLURM queues and places them.
+executor: slurm
+jobs: 4                         # at most 4 jobs in SLURM at a time (the slides: 25)
+
+default-resources:              # for rules that set none (every rule here sets its own)
+  slurm_partition: main
+  mem_mb: 8000
+  runtime: 60                   # minutes
+  slurm_extra: "'--nodelist=barbara'"   # the CPU node: no job here needs the GPU of rolandgarros
+
+resources:
+  mem_mb: 64000                 # all running jobs together (the slides: 264000)
+set-resource-scopes:
+  mem_mb: global
+
+retries: 1                      # one more try after a failure
+keep-going: true                # a failed job does not stop the independent ones
+rerun-incomplete: true
+rerun-triggers: [mtime, input]
+software-deployment-method: conda
+printshellcmds: true
+latency-wait: 60

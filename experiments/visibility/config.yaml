@@ -1,0 +1,10 @@
+# Settings of the visibility experiment. results_dir is given on the command line:
+#   snakemake --profile profiles/slurm --config results_dir=$TP/runs/four_samples/results_v074
+results_dir: null          # tileparity results folder (holds export/ and one folder per slide)
+scale: mpp0.5000           # the scale folder of those results
+slides: [A_P1_CRC, A_P2_CRC, A_P5_CRC, ZEN36]
+hd_slides: [A_P1_CRC, A_P2_CRC, A_P5_CRC]   # Visium HD: pooled analyses and the cross-slide test
+out_dir: results
+pcs: "10,25,50,100,200,400,800"
+pool: "2,3,4"              # k x k tiles: 224, 336 and 448 um windows
+mlp: true

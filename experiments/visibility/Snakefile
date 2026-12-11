@@ -1,0 +1,119 @@
+# The visibility experiment: does the gap between what H&E shows and what it hides survive
+# richer read-outs, other slides, prevalence and bigger windows? (README.md)
+#
+# Run from this folder, with the SLURM profile (the group's guidelines):
+#   snakemake --profile profiles/slurm --config results_dir=<tileparity results folder>
+# Dry run first (-n). Every job asks SLURM for its own CPUs, memory and time (below).
+
+configfile: "config.yaml"
+
+if not config.get("results_dir"):
+    raise ValueError("give the tileparity results folder: --config results_dir=/path/to/results_v074")
+
+RES = config["results_dir"].rstrip("/")
+SCALE = config["scale"]
+SLIDES = config["slides"]
+HD = config["hd_slides"]
+OUT = config["out_dir"]
+MLP = "--mlp" if config.get("mlp", True) else "--no-mlp"
+THREADS_ENV = "OMP_NUM_THREADS={threads} OPENBLAS_NUM_THREADS={threads} MKL_NUM_THREADS={threads}"
+
+
+def h5ad(slide):
+    return f"{RES}/export/{SCALE}/anndata/{slide}_{SCALE}.h5ad"
+
+
+def genes_table(slide):
+    return f"{RES}/{slide}/{SCALE}/6_relevance/{slide}_{SCALE}.relevance_genes.tsv.gz"
+
+
+wildcard_constraints:
+    slide="|".join(SLIDES),
+    held_out="|".join(HD),
+
+
+rule all:
+    input:
+        f"{OUT}/summary/visibility_summary.png",
+        f"{OUT}/summary/visibility_verdict.txt",
+
+
+rule within_slide:
+    input:
+        h5ad=lambda w: h5ad(w.slide),
+        genes=lambda w: genes_table(w.slide),
+    output:
+        table=f"{OUT}/within/{{slide}}.genes.tsv.gz",
+        info=f"{OUT}/within/{{slide}}.info.json",
+        scale=f"{OUT}/within/{{slide}}.scale.tsv.gz",
+    log:
+        f"{OUT}/logs/within_{{slide}}.log",
+    threads: 4
+    resources:
+        cpus_per_task=4,
+        mem_mb=16000,
+        runtime=120,
+    conda:
+        "envs/visibility.yml"
+    params:
+        pcs=config["pcs"],
+        pool=config["pool"],
+    shell:
+        THREADS_ENV + " python scripts/within_slide.py --h5ad {input.h5ad} --pipeline-genes {input.genes} "
+        "--out {output.table} --info {output.info} --scale-out {output.scale} --pcs {params.pcs} "
+        "--pool {params.pool} " + MLP + " --threads {threads} > {log} 2>&1"
+
+
+rule cross_slide:
+    input:
+        h5ad=[h5ad(s) for s in HD],
+        genes=[genes_table(s) for s in HD],
+    output:
+        table=f"{OUT}/cross/{{held_out}}.genes.tsv.gz",
+        info=f"{OUT}/cross/{{held_out}}.info.json",
+    log:
+        f"{OUT}/logs/cross_{{held_out}}.log",
+    threads: 8
+    resources:
+        cpus_per_task=8,
+        mem_mb=24000,
+        runtime=180,
+    conda:
+        "envs/visibility.yml"
+    params:
+        names=" ".join(HD),
+    shell:
+        THREADS_ENV + " python scripts/cross_slide.py --h5ad {input.h5ad} --pipeline-genes {input.genes} "
+        "--names {params.names} --held-out {wildcards.held_out} --out {output.table} --info {output.info} "
+        "--threads {threads} > {log} 2>&1"
+
+
+rule summarise:
+    input:
+        within=expand(f"{OUT}/within/{{slide}}.genes.tsv.gz", slide=SLIDES),
+        info=expand(f"{OUT}/within/{{slide}}.info.json", slide=SLIDES),
+        scale=expand(f"{OUT}/within/{{slide}}.scale.tsv.gz", slide=SLIDES),
+        cross=expand(f"{OUT}/cross/{{held_out}}.genes.tsv.gz", held_out=HD),
+        cross_info=expand(f"{OUT}/cross/{{held_out}}.info.json", held_out=HD),
+    output:
+        png=f"{OUT}/summary/visibility_summary.png",
+        verdict=f"{OUT}/summary/visibility_verdict.txt",
+        contrasts=f"{OUT}/summary/visibility_contrasts.tsv",
+        genes=f"{OUT}/summary/visibility_genes.tsv.gz",
+        windows=f"{OUT}/summary/visibility_by_window.tsv",
+    log:
+        f"{OUT}/logs/summarise.log",
+    threads: 1
+    resources:
+        cpus_per_task=1,
+        mem_mb=4000,
+        runtime=20,
+    conda:
+        "envs/visibility.yml"
+    params:
+        hd=" ".join(HD),
+        out_dir=f"{OUT}/summary",
+    shell:
+        THREADS_ENV + " python scripts/summarise.py --within {input.within} --within-info {input.info} "
+        "--scale {input.scale} --cross {input.cross} --cross-info {input.cross_info} --hd {params.hd} "
+        "--out-dir {params.out_dir} > {log} 2>&1"

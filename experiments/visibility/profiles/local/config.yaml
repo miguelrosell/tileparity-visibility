@@ -1,0 +1,5 @@
+# Only for the tests on synthetic data (tests/run_tests.sh): everything on this machine.
+cores: 2
+keep-going: false
+rerun-incomplete: true
+printshellcmds: true

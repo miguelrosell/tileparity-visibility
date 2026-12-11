@@ -1,0 +1,19 @@
+# Software of the visibility experiment's jobs (Snakemake creates it once, with
+# --software-deployment-method conda). The numerical packages have the versions of
+# tileparity's own Python environment (containers/python/environment.yml), so that the
+# 50-component baseline reproduces the pipeline's numbers.
+name: tileparity-visibility
+channels:
+  - conda-forge
+dependencies:
+  - python=3.13
+  - pip
+  - pip:
+      - numpy==2.5.4
+      - scipy==1.18.1
+      - pandas==3.0.6
+      - h5py==3.16.0
+      - anndata==0.13.4
+      - scikit-learn==1.9.1
+      - matplotlib==3.11.2
+      - threadpoolctl
