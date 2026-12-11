@@ -26,6 +26,15 @@ each slide. Four things could produce the gap without it being a property of H&E
    predicted CXCL9 well across ~600 µm regions). Tested by pooling 2 x 2, 3 x 3 and 4 x 4 tiles
    (224, 336, 448 µm).
 
+5. **Too few examples, directly.** A learning curve across slides (exploratory): each Visium HD
+   slide is predicted by ridge on all columns trained on one other slide, then on both. If the
+   hidden genes gain much more from the second slide than the other genes, part of their gap
+   was a lack of examples; if they stay flat, it is the image. With three HD slides the curve has
+   two points, so it is reported beside the rule, not in it. It is scored with the squared
+   correlation between prediction and measurement (/ reliability), not R²: in the synthetic
+   test, R² of genes the image cannot see rose from about −0.08 to −0.03 with a second slide
+   only because the model overfit less, which looked like "learning".
+
 ## Decision rule (fixed before the run)
 
 On the Visium HD slides pooled, with the reliability and prevalence adjustment, for each of the
@@ -53,6 +62,7 @@ spatial cross-validation); the pipeline's own numbers (GCV rule) are reported be
 | `full_krr` | kernel ridge, Gaussian kernel, all columns | inner spatial CV (width and penalty) |
 | `full_mlp` | one hidden layer of 256 ReLU units, all genes at once (exploratory) | one held-out training fold, early stopping on it |
 | `cross_*` | the same, trained on the other Visium HD slides | leave-one-slide-out among the training slides |
+| learning curve | ridge on all columns, trained on 1 or 2 other HD slides | inner spatial CV over the training tiles (same rule for 1 and 2) |
 
 Inner spatial CV: inside the 4 training folds, each fold is held out in turn and the model is
 trained on the other three; the penalty with the smallest squared error wins, then the model is
@@ -71,15 +81,19 @@ time, memory of all running jobs together capped at 64 GB, CPU jobs on `barbara`
 `rolandgarros` stays free), one retry after a failure. See `profiles/slurm/config.yaml`.
 
 ```bash
-# once: a small interactive session on the CPU node for the set-up (slides: srun ... --pty bash)
+# once: a small interactive session on the CPU node for the set-up (slides: srun ... --pty bash).
+# Run the srun line alone and wait for the new prompt before pasting the rest: text pasted
+# while the session starts can lose its first characters.
 srun --nodelist=barbara --cpus-per-task=2 --mem=8G --time=01:00:00 --pty bash
+
 source $HOME/tileparity/env.sh
-cd $TP && git clone https://github.com/miguelrosell/tileparity-visibility.git
+cd $TP/tileparity-visibility && git pull
 conda create -y -n smk -c conda-forge -c bioconda snakemake snakemake-executor-plugin-slurm
 conda activate smk
+which snakemake            # must be inside .../envs/smk/, not /usr/bin (an old system Snakemake)
 cd $TP/tileparity-visibility/experiments/visibility
 RES=$TP/runs/four_samples/results_v074
-snakemake --profile profiles/slurm --config results_dir=$RES -n          # dry run: 9 jobs
+snakemake --profile profiles/slurm --config results_dir=$RES -n          # dry run: total 12
 snakemake --profile profiles/slurm --config results_dir=$RES --conda-create-envs-only
 exit
 
@@ -92,22 +106,25 @@ snakemake --profile profiles/slurm --config results_dir=$TP/runs/four_samples/re
 ```
 
 What it asks SLURM for: 4 jobs `within_slide` (4 CPUs, 16 GB, up to 2 h), 3 jobs `cross_slide`
-(8 CPUs, 24 GB, up to 3 h), 1 job `summarise` (1 CPU, 4 GB, 20 min). On slides of about 2,500
+(8 CPUs, 24 GB, up to 3 h), 3 jobs `learning_curve` (4 CPUs, 16 GB, up to 1 h), 1 job
+`summarise` (1 CPU, 4 GB, 20 min). On slides of about 2,500
 tiles each job should take minutes to about an hour.
 
 ## Outputs (in `results/`)
 
 | File | What it holds |
 |---|---|
-| `summary/visibility_summary.png` | The figure, with its explanation printed under it: a, share against the number of components; b, ligand gap by read-out; c, macrophage gap by read-out; d, share by window size; verdicts, rule and provenance. |
+| `summary/visibility_summary.png` | The figure, with its explanation printed under it: a, share against the number of components; b, ligand gap by read-out; c, macrophage gap by read-out; d, share by window size; e, share with one and two training slides; f, extra gain of the hidden genes from the second slide; verdicts, rule and provenance. |
 | `summary/visibility_verdict.txt` | The verdict of each contrast in plain text, the numbers behind it and the checks. |
 | `summary/visibility_contrasts.tsv` | Every contrast (ligands; ligands without rare-cell genes; macrophage state vs identity) for every read-out, slide and the pooled HD slides: n, medians, ratio of medians, Mann–Whitney p, gap adjusted for reliability (`gap_rel*`) and for reliability and prevalence (`gap_relprev*`) with 95 % CI and p. |
 | `summary/visibility_genes.tsv.gz` | Per gene, slide and read-out: R², reliability, share, prevalence, gene-set flags. |
 | `summary/visibility_by_window.tsv` | Median share of ligands and other genes per slide and window. |
+| `summary/visibility_learning_genes.tsv.gz` | Per gene and held-out slide: share with one training slide (mean of the two) and with two, gain, share of the remaining gap closed, prevalence, flags. The learning rows of `visibility_contrasts.tsv` (`analysis` = learning) hold the adjusted extra gain of the hidden genes (above 0 = they gain more). |
 | `within/<slide>.genes.tsv.gz` | Per gene: reliability (pipeline and recomputed), R² of every read-out, prevalence. |
 | `within/<slide>.info.json` | What ran, timings, versions, and the checks (the 50-PC baseline against the pipeline; share of penalties at the edge of their grids). |
 | `within/<slide>.scale.tsv.gz` | Per gene and window: reliability and R² of the 50-PC and all-column ridge. |
 | `cross/<slide>.genes.tsv.gz`, `.info.json` | The same for the slide predicted from the other HD slides. |
+| `learning/<slide>.genes.tsv.gz`, `.info.json` | R² of the held-out slide from each single other slide and from both. |
 | `logs/` | One log per job. |
 
 ## Tests

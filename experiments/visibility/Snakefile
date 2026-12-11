@@ -88,6 +88,30 @@ rule cross_slide:
         "--threads {threads} > {log} 2>&1"
 
 
+rule learning_curve:
+    input:
+        h5ad=[h5ad(s) for s in HD],
+        genes=[genes_table(s) for s in HD],
+    output:
+        table=f"{OUT}/learning/{{held_out}}.genes.tsv.gz",
+        info=f"{OUT}/learning/{{held_out}}.info.json",
+    log:
+        f"{OUT}/logs/learning_{{held_out}}.log",
+    threads: 4
+    resources:
+        cpus_per_task=4,
+        mem_mb=16000,
+        runtime=60,
+    conda:
+        "envs/visibility.yml"
+    params:
+        names=" ".join(HD),
+    shell:
+        THREADS_ENV + " python scripts/learning_curve.py --h5ad {input.h5ad} --pipeline-genes {input.genes} "
+        "--names {params.names} --held-out {wildcards.held_out} --out {output.table} --info {output.info} "
+        "--threads {threads} > {log} 2>&1"
+
+
 rule summarise:
     input:
         within=expand(f"{OUT}/within/{{slide}}.genes.tsv.gz", slide=SLIDES),
@@ -95,12 +119,14 @@ rule summarise:
         scale=expand(f"{OUT}/within/{{slide}}.scale.tsv.gz", slide=SLIDES),
         cross=expand(f"{OUT}/cross/{{held_out}}.genes.tsv.gz", held_out=HD),
         cross_info=expand(f"{OUT}/cross/{{held_out}}.info.json", held_out=HD),
+        learning=expand(f"{OUT}/learning/{{held_out}}.genes.tsv.gz", held_out=HD),
     output:
         png=f"{OUT}/summary/visibility_summary.png",
         verdict=f"{OUT}/summary/visibility_verdict.txt",
         contrasts=f"{OUT}/summary/visibility_contrasts.tsv",
         genes=f"{OUT}/summary/visibility_genes.tsv.gz",
         windows=f"{OUT}/summary/visibility_by_window.tsv",
+        learning=f"{OUT}/summary/visibility_learning_genes.tsv.gz",
     log:
         f"{OUT}/logs/summarise.log",
     threads: 1
@@ -115,5 +141,6 @@ rule summarise:
         out_dir=f"{OUT}/summary",
     shell:
         THREADS_ENV + " python scripts/summarise.py --within {input.within} --within-info {input.info} "
-        "--scale {input.scale} --cross {input.cross} --cross-info {input.cross_info} --hd {params.hd} "
+        "--scale {input.scale} --cross {input.cross} --cross-info {input.cross_info} --learning {input.learning} "
+        "--hd {params.hd} "
         "--out-dir {params.out_dir} > {log} 2>&1"

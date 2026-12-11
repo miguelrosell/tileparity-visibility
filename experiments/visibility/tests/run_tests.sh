@@ -30,6 +30,11 @@ for mode in ("hidden", "nonlinear"):
     good = mac.startswith(want_mac) and lig.startswith("HOLDS")
     ok &= good
     print(f"{mode}: ligand {lig}, macrophage {mac} (expected HOLDS, {want_mac})", "OK" if good else "FAIL")
+    if mode == "hidden":  # genes without signal must not look as if they learn from a second slide
+        lc = text.split("Learning curve")[1].split("macrophage state vs identity: ")[1].split("\n")[0]
+        good = "gain MORE" not in lc
+        ok &= good
+        print(f"hidden: learning curve, macrophage state: {lc[:70]}...", "OK" if good else "FAIL")
 print("ALL TESTS PASSED" if ok else "SOME TESTS FAILED")
 sys.exit(0 if ok else 1)
 EOF

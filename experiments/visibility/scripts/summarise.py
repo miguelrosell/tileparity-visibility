@@ -101,6 +101,7 @@ def main(argv=None):
     ap.add_argument("--cross", nargs="*", default=[])
     ap.add_argument("--cross-info", nargs="*", default=[])
     ap.add_argument("--scale", nargs="*", default=[])
+    ap.add_argument("--learning", nargs="*", default=[], help="learning_curve.py tables (one per held-out slide)")
     ap.add_argument("--hd", nargs="+", required=True, help="the Visium HD slides (pooled analyses)")
     ap.add_argument("--out-dir", required=True)
     args = ap.parse_args(argv)
@@ -228,6 +229,10 @@ def main(argv=None):
             v = "PARTIAL"
         info["verdict"] = v
         verdicts[c] = info
+    # ---- learning curve: one training slide against two (exploratory, not part of the rule) ---------
+    LCcurve, learning = learning_curve(args.learning, W, gs, out_dir)
+    if learning["rows"]:
+        R = pd.concat([R, pd.DataFrame(learning["rows"])], ignore_index=True)
     R.to_csv(out_dir / "visibility_contrasts.tsv", sep="\t", index=False, float_format="%.5g", na_rep="NA")
 
     # ---- coarser windows -----------------------------------------------------------------------------
@@ -267,12 +272,75 @@ def main(argv=None):
     SW = pd.DataFrame(sw)
 
     # ---- the figure ----------------------------------------------------------------------------------
-    figure(R, SW, SC, within_models, verdicts, hd, infos, out_dir, args)
-    write_verdict(R, verdicts, within_models, hd, infos, out_dir)
+    figure(R, SW, SC, within_models, verdicts, hd, infos, out_dir, args, LCcurve, learning)
+    write_verdict(R, verdicts, within_models, hd, infos, out_dir, learning)
     V.log(f"summary written to {out_dir}")
 
 
-def figure(R, SW, SC, within_models, verdicts, hd, infos, out_dir, args):
+def learning_curve(paths, W, gs, out_dir):
+    """Share of the reachable on each held-out HD slide with one training slide (mean over the
+    two) and with two; the gain of the hidden genes against the others, raw and adjusted."""
+    out = {"rows": [], "statements": {}}
+    if not paths:
+        return pd.DataFrame(), out
+    parts = []
+    for p in paths:
+        t = pd.read_csv(p, sep="\t")
+        s = name_of(p)
+        t["slide"] = s
+        if s in W:
+            t = t.merge(W[s][["gene_id", "tile_participation", "block_participation"]], on="gene_id", how="left")
+        else:
+            t["tile_participation"] = t["block_participation"] = np.nan
+        parts.append(t)
+    LC = pd.concat(parts, ignore_index=True)
+    LC = LC[LC["reliability"] >= V.WELL_MEASURED].copy()
+    # squared correlation, not R^2: see learning_curve.py (R^2 of a gene without signal rises
+    # towards 0 with more training tiles only because the model overfits less)
+    LC["share_r2_1"] = LC["r2_train1_mean"] / LC["reliability"]
+    LC["share_r2_2"] = LC["r2_train_all"] / LC["reliability"]
+    LC["share_1"] = LC["rho2_train1_mean"] / LC["reliability"]
+    LC["share_2"] = LC["rho2_train_all"] / LC["reliability"]
+    LC["gain"] = LC["share_2"] - LC["share_1"]
+    LC["gap_closed"] = LC["gain"] / np.maximum(1 - LC["share_1"], 0.05)
+    LC["ligand"] = LC["gene_name"].isin(gs["ligand"])
+    LC["mac_identity"] = LC["gene_name"].isin(gs["macrophage_identity"])
+    LC["mac_state"] = LC["gene_name"].isin(gs["macrophage_state"])
+    LC.to_csv(out_dir / "visibility_learning_genes.tsv.gz", sep="\t", index=False, float_format="%.5g", na_rep="NA")
+    g = LC.groupby("gene_id")
+    nsl = g["slide"].nunique()
+    agg = g.agg(gene_name=("gene_name", "first"), share_1=("share_1", "mean"), share_2=("share_2", "mean"),
+                gain=("gain", "mean"), gap_closed=("gap_closed", "mean"), reliability=("reliability", "min"),
+                tile_participation=("tile_participation", "mean"), block_participation=("block_participation", "mean"),
+                ligand=("ligand", "first"), mac_identity=("mac_identity", "first"), mac_state=("mac_state", "first"))
+    pooled_all = agg[agg.index.isin(nsl[nsl == nsl.max()].index)]
+    mac = agg[agg["mac_identity"] | agg["mac_state"]]
+    for metric in ("gain", "gap_closed"):
+        base = {"analysis": "learning", "model": f"full_ridge_{metric}", "slide": "pooled HD",
+                "median_share_all": float(pooled_all["share_2"].median()), "n_genes": int(len(pooled_all))}
+        for c, d, flag in [("ligand vs other", pooled_all, "ligand"), ("macrophage state vs identity", mac, "mac_state")]:
+            r = contrast(d, flag, metric, "reliability", "tile_participation", "block_participation")
+            out["rows"].append({**base, "contrast": c, **r})
+            if metric == "gain":
+                if r["gap_relprev_low"] > 0:
+                    txt = "the hidden genes gain MORE from a second training slide than the others: part of their gap may be a lack of examples"
+                elif r["gap_relprev_high"] < 0:
+                    txt = "the hidden genes gain LESS from a second training slide than the others"
+                else:
+                    txt = "no sign that a second training slide helps the hidden genes more than the others"
+                out["statements"][c] = (f"{txt} (extra gain {r['gap_relprev']:+.2f}, 95% CI {r['gap_relprev_low']:+.2f} "
+                                        f"to {r['gap_relprev_high']:+.2f}, adjusted for reliability and prevalence)")
+    curve = []
+    for key, mask in [("other", ~pooled_all["ligand"]), ("ligand", pooled_all["ligand"])]:
+        curve.append({"group": key, "share_1": pooled_all.loc[mask, "share_1"].median(),
+                      "share_2": pooled_all.loc[mask, "share_2"].median()})
+    for key, col in [("identity", "mac_identity"), ("state", "mac_state")]:
+        d = mac[mac[col]]
+        curve.append({"group": key, "share_1": d["share_1"].median(), "share_2": d["share_2"].median()})
+    return pd.DataFrame(curve), out
+
+
+def figure(R, SW, SC, within_models, verdicts, hd, infos, out_dir, args, LCcurve=None, learning=None):
     import matplotlib
 
     matplotlib.use("Agg")
@@ -281,18 +349,21 @@ def figure(R, SW, SC, within_models, verdicts, hd, infos, out_dir, args):
     plt.rcParams.update({"font.size": 8, "axes.titlesize": 8, "axes.labelsize": 8, "xtick.labelsize": 7,
                          "ytick.labelsize": 7, "legend.fontsize": 7, "axes.spines.top": False,
                          "axes.spines.right": False, "savefig.dpi": 300, "pdf.fonttype": 42})
-    cap = caption_text(R, SW, SC, within_models, verdicts, hd, infos, args)
+    cap = caption_text(R, SW, SC, within_models, verdicts, hd, infos, args, learning)
+    has_lc = LCcurve is not None and not LCcurve.empty
     n_lines = cap.count("\n") + 1
     W, left, gap, right = 7.2, 0.62, 0.75, 0.12
     pw, ph = (W - left - gap - right) / 2, 2.1
     synthetic = any(i.get("synthetic") for i in infos.values())
     top1, below1, top2, below2 = 0.32 + (0.3 if synthetic else 0.0), 1.05, 0.32, 0.8
     cap_h = 0.2 + 0.112 * n_lines
-    H = top1 + ph + below1 + top2 + ph + below2 + cap_h
+    top3, below3 = (0.32, 1.05) if has_lc else (0.0, 0.0)
+    H = top1 + ph + below1 + top2 + ph + below2 + (top3 + ph + below3 if has_lc else 0) + cap_h
     fig = plt.figure(figsize=(W, H))
 
     def axes(col, row):
-        y = H - (top1 + ph) if row == 0 else H - (top1 + ph + below1 + top2 + ph)
+        y = [H - (top1 + ph), H - (top1 + ph + below1 + top2 + ph),
+             H - (top1 + ph + below1 + top2 + ph + below2 + top3 + ph)][row]
         return fig.add_axes([(left + col * (pw + gap)) / W, y / H, pw / W, ph / H])
 
     axa, axd, axb, axc = axes(0, 0), axes(1, 0), axes(0, 1), axes(1, 1)
@@ -366,7 +437,45 @@ def figure(R, SW, SC, within_models, verdicts, hd, infos, out_dir, args):
         ax.set_title(f"{title}  [{verdicts.get(c, {}).get('verdict', '')}]", loc="left")
         lo, hi = ax.get_ylim()
         ax.set_ylim(min(lo, -0.05), max(hi, 0.05))
-    for ax, letter in [(axa, "a"), (axd, "d"), (axb, "b"), (axc, "c")]:
+    panels = [(axa, "a"), (axd, "d"), (axb, "b"), (axc, "c")]
+    if has_lc:
+        axe, axf = axes(0, 2), axes(1, 2)
+        for _, r in LCcurve.iterrows():
+            ls = "-" if r["group"] in ("other", "ligand") else "--"
+            lab = {"other": "other genes", "ligand": "ligands", "identity": "macrophage identity",
+                   "state": "macrophage state"}[r["group"]]
+            axe.plot([1, 2], [r["share_1"], r["share_2"]], ls, marker="o", ms=3, color=COL[r["group"]], label=lab, lw=1.4)
+        axe.set_xticks([1, 2])
+        axe.set_xticklabels(["1 slide", "2 slides"])
+        axe.set_xlim(0.7, 2.3)
+        axe.set_xlabel("training slides (the held-out slide is predicted)")
+        axe.set_ylabel("median share (squared correlation)")
+        axe.set_title("More slides: do hidden genes catch up?", loc="left")
+        axe.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.27), ncol=2)
+        lr = R[R["analysis"] == "learning"]
+        xs, labs = [], []
+        for i, (c, m, lab) in enumerate([("ligand vs other", "full_ridge_gain", "ligands\ngain"),
+                                         ("ligand vs other", "full_ridge_gap_closed", "ligands\ngap closed"),
+                                         ("macrophage state vs identity", "full_ridge_gain", "mac. state\ngain"),
+                                         ("macrophage state vs identity", "full_ridge_gap_closed",
+                                          "mac. state\ngap closed")]):
+            r = lr[(lr["contrast"] == c) & (lr["model"] == m)]
+            if r.empty:
+                continue
+            r = r.iloc[0]
+            axf.errorbar(i, r["gap_relprev"], yerr=[[r["gap_relprev"] - r["gap_relprev_low"]],
+                                                    [r["gap_relprev_high"] - r["gap_relprev"]]],
+                         fmt="o", ms=4, color="black", capsize=2, lw=1)
+            xs.append(i)
+            labs.append(lab)
+        axf.axhline(0, color="#8C8C8C", lw=0.8)
+        axf.set_xticks(xs)
+        axf.set_xticklabels(labs, fontsize=6.5)
+        axf.set_xlim(-0.6, 3.6)
+        axf.set_ylabel("extra gain vs the others (adjusted)")
+        axf.set_title("Second slide: extra gain of the hidden genes", loc="left")
+        panels += [(axe, "e"), (axf, "f")]
+    for ax, letter in panels:
         ax.text(-0.2, 1.08, letter, transform=ax.transAxes, fontweight="bold", fontsize=9)
 
     # the explanation under the figure
@@ -382,7 +491,7 @@ def fmt_gap(r):
     return f"{r['gap_relprev']:+.2f} (95% CI {r['gap_relprev_low']:+.2f} to {r['gap_relprev_high']:+.2f})"
 
 
-def caption_text(R, SW, SC, within_models, verdicts, hd, infos, args) -> str:
+def caption_text(R, SW, SC, within_models, verdicts, hd, infos, args, learning=None) -> str:
     pooled = R[R["slide"] == "pooled HD"]
     def g(an, m, c):
         r = pooled[(pooled["analysis"] == an) & (pooled["model"] == m) & (pooled["contrast"] == c)]
@@ -402,6 +511,16 @@ def caption_text(R, SW, SC, within_models, verdicts, hd, infos, args) -> str:
                  "line: trained within each slide (5 spatial folds of 1 mm blocks); right: trained on the other slides.")
     lines.append("d, Median share when k x k neighbouring tiles are pooled (counts summed, image vectors averaged), "
                  "HD slides averaged; fewer units at larger windows, so less certain.")
+    if learning and learning.get("statements"):
+        lines.append("e, Each HD slide predicted from one other HD slide (mean of the two) and from both, ridge on all "
+                     "columns, penalties by inner spatial cross-validation; share = squared correlation of prediction "
+                     "and measurement / reliability (R² would reward a gene without signal for overfitting less); "
+                     "medians of gene means. f, Extra gain of the "
+                     "hidden genes from the second slide against the other genes (ligands vs other; macrophage state vs "
+                     "identity), as gain in share and as share of the remaining gap closed, adjusted for reliability and "
+                     "prevalence, 95 % CI; above 0 = they gain more. Exploratory: two points only, not part of the rule.")
+        for c, txt in learning["statements"].items():
+            lines.append(f"Learning curve, {c}: {txt}.")
     for c, lab in [("ligand vs other", "Ligand gap"), ("macrophage state vs identity", "Macrophage gap")]:
         v = verdicts.get(c, {})
         r0 = g("within", BASELINE, c)
@@ -438,7 +557,7 @@ def caption_text(R, SW, SC, within_models, verdicts, hd, infos, args) -> str:
     return "\n".join(textwrap.fill(x, 148) for x in lines)
 
 
-def write_verdict(R, verdicts, within_models, hd, infos, out_dir):
+def write_verdict(R, verdicts, within_models, hd, infos, out_dir, learning=None):
     pooled = R[R["slide"] == "pooled HD"]
     lines = ["VISIBILITY EXPERIMENT: VERDICT", "=" * 30, ""]
     if any(i.get("synthetic") for i in infos.values()):
@@ -453,8 +572,14 @@ def write_verdict(R, verdicts, within_models, hd, infos, out_dir):
                 lines.append(f"  {k.replace('_', ' ')}: {b['model']}  gap {b['gap']:+.3f} [{b['low']:+.3f}, "
                              f"{b['high']:+.3f}]  = {100 * b['kept_share_of_baseline_gap']:.0f} % of the 50-component gap")
         lines.append("")
+    if learning and learning.get("statements"):
+        lines.append("Learning curve (exploratory, one vs two training slides):")
+        for c, txt in learning["statements"].items():
+            lines.append(f"  {c}: {txt}")
+        lines.append("")
     lines.append("Median share of the reachable, all reliable genes (pooled HD):")
-    for (an, m), d in pooled[pooled["contrast"] == "ligand vs other"].groupby(["analysis", "model"]):
+    pv = pooled[(pooled["contrast"] == "ligand vs other") & (pooled["analysis"] != "learning")]
+    for (an, m), d in pv.groupby(["analysis", "model"]):
         lines.append(f"  {an:6s} {m:22s} {d['median_share_all'].iloc[0]:.3f}")
     lines.append("")
     lines.append("Checks (the 50-PC baseline must reproduce the pipeline's 6_relevance R², max |difference| ~0):")
